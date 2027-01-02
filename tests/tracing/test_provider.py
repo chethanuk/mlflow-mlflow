@@ -43,6 +43,7 @@ from mlflow.tracing.provider import (
     _initialize_tracer_provider,
     _IsolatedRandomIdGenerator,
     _preload_httpx,
+    _trace_disabled_lock,
     detach_span_from_context,
     is_tracing_enabled,
     start_span_in_context,
@@ -585,6 +586,41 @@ def test_nested_trace_disabled_restores_tracing(batch_span_processor):
     purge_traces()
     f()
     assert len(get_traces()) == 1
+
+
+def test_nested_trace_disabled_when_tracing_already_disabled():
+    mlflow.tracing.disable()
+
+    @trace_disabled
+    def inner():
+        return is_tracing_enabled()
+
+    @trace_disabled
+    def outer():
+        # Check the lock before nesting so that a regression fails instead of hanging.
+        assert not _trace_disabled_lock.locked()
+        return inner()
+
+    assert outer() is False
+    assert not is_tracing_enabled()
+
+
+@pytest.mark.parametrize("enabled_initially", [True, False])
+def test_trace_disabled_calls_function_once_when_it_raises_tracing_exception(enabled_initially):
+    if not enabled_initially:
+        mlflow.tracing.disable()
+
+    mock_fn = mock.Mock(side_effect=MlflowTracingException("error"))
+
+    @trace_disabled
+    def f():
+        mock_fn()
+
+    with pytest.raises(MlflowTracingException, match="error"):
+        f()
+
+    mock_fn.assert_called_once()
+    assert is_tracing_enabled() == enabled_initially
 
 
 def test_trace_disabled_under_concurrency_smoke(batch_span_processor):

@@ -1155,18 +1155,19 @@ def trace_disabled(f: Callable[P, R]) -> Callable[P, R]:
         entered = False
         try:
             with _trace_disabled_lock:
-                if _trace_disabled_state["depth"] == 0:
-                    if not is_tracing_enabled():
-                        return f(*args, **kwargs)
-                    # Pin `once` on so a lazy get_or_init_tracer() in f() can't
-                    # re-initialize over the NoOp.
-                    _trace_disabled_state["saved_once"] = provider.once._done
-                    _trace_disabled_state["saved_provider"] = provider._swap_raw(
-                        trace.NoOpTracerProvider()
-                    )
-                    provider.once._done = True
-                _trace_disabled_state["depth"] += 1
-                entered = True
+                # If tracing is already off, there is nothing to swap. Don't call f() here:
+                # the lock is not reentrant, so a nested @trace_disabled call would deadlock.
+                if _trace_disabled_state["depth"] > 0 or is_tracing_enabled():
+                    if _trace_disabled_state["depth"] == 0:
+                        # Pin `once` on so a lazy get_or_init_tracer() in f() can't
+                        # re-initialize over the NoOp.
+                        _trace_disabled_state["saved_once"] = provider.once._done
+                        _trace_disabled_state["saved_provider"] = provider._swap_raw(
+                            trace.NoOpTracerProvider()
+                        )
+                        provider.once._done = True
+                    _trace_disabled_state["depth"] += 1
+                    entered = True
         except MlflowTracingException as e:
             _logger.warning(
                 f"An error occurred while disabling tracing: {e} The original "
